@@ -8,11 +8,17 @@ def blocking(report):
         raise ValueError('Missing CodeQL analysis runs; refusing release')
     count = 0
     for run in report.get('runs', []):
-        rules = {rule['id']: rule for rule in run['tool']['driver'].get('rules', [])}
+        # CodeQL can define rule metadata in an extension instead of the driver.
+        tool = run['tool']
+        scores = {}
+        for component in [tool['driver'], *tool.get('extensions', [])]:
+            for rule in component.get('rules', []):
+                score = rule.get('properties', {}).get('security-severity')
+                if score is not None:
+                    scores[rule['id']] = max(scores.get(rule['id'], 0), float(score))
         for result in run.get('results', []):
-            rule = rules.get(result.get('ruleId'), {})
-            score = rule.get('properties', {}).get('security-severity')
-            if score is not None and float(score) >= 7:
+            rule_id = result.get('ruleId') or result.get('rule', {}).get('id')
+            if scores.get(rule_id, 0) >= 7:
                 count += 1
     return count
 

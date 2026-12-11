@@ -2,6 +2,7 @@ from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySen
 from homeassistant.const import EntityCategory
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
+from .diagnostics import command_attributes, connection_attributes
 from .entity import CoffeeEntity
 
 FLAG_NAMES = {
@@ -76,4 +77,7 @@ class CoffeeConnection(CoffeeEntity, BinarySensorEntity):
 
     @property
     def extra_state_attributes(self):
-        return self.coordinator.data['connection'] | {'last_command': self.coordinator.data.get('last_command')}
+        data = self.coordinator.data
+        return connection_attributes(data['connection']) | {
+            'last_command': command_attributes(data.get('last_command')),
+        }
