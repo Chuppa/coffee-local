@@ -15,8 +15,11 @@ if run['conclusion']!='success' or run['head_repository']['full_name']!=repo:
 prs=json.loads(gh('api',f'repos/{repo}/pulls?state=open&head='+repo.split('/')[0]+':'+run['head_branch']))
 for pr in prs:
     if pr['user']['login']!='dependabot[bot]' or pr['head']['sha']!=run['head_sha'] or pr['base']['ref']!='main':continue
-    files=json.loads(gh('api',f'repos/{repo}/pulls/{pr["number"]}/files'))
-    if not files or len(files)>=100:raise ValueError('Unexpected or truncated action update')
+    detail=json.loads(gh('api',f'repos/{repo}/pulls/{pr["number"]}'))
+    if detail['head']['sha'] != run['head_sha']:
+        continue
+    files=json.loads(gh('api',f'repos/{repo}/pulls/{pr["number"]}/files?per_page=100'))
+    if not files or len(files)!=detail['changed_files'] or len(files)>=100:raise ValueError('Unexpected or truncated action update')
     for file in files:
         if file['status']!='modified' or not re.fullmatch(r'\.github/workflows/[\w-]+\.yml',file['filename']):
             raise ValueError('Action update contains non-workflow edits')
@@ -26,6 +29,8 @@ for pr in prs:
             match=re.fullmatch(r'\s*(?:-\s+)?uses:\s+([\w.-]+/[\w./-]+)@[a-f0-9]{40}(?:\s+#.*)?\s*',line[1:])
             if not match:raise ValueError('Only action SHA pin changes may auto-merge')
             (added if line[0]=='+' else removed).append(match[1])
+        if len(added)!=file['additions'] or len(removed)!=file['deletions']:
+            raise ValueError('Incomplete workflow diff')
         if not added or Counter(added)!=Counter(removed):raise ValueError('Action repositories must stay unchanged')
     base=gh('api',f'repos/{repo}/git/ref/heads/main','--jq','.object.sha')
     comparison=json.loads(gh('api',f'repos/{repo}/compare/{base}...{pr["head"]["sha"]}'))
@@ -36,5 +41,5 @@ for pr in prs:
     if merged!='true':raise ValueError('Action update was not merged')
     print('Merged tested action pins:',pr['number'])
 
-# GITHUB_TOKEN merges do not recursively start the check/release workflow.
-gh('workflow','run','checks.yml','--repo',repo,'--ref','main')
+    # Only a completed merge needs a follow-up check on main.
+    gh('workflow','run','checks.yml','--repo',repo,'--ref','main')

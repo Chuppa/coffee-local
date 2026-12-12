@@ -33,6 +33,16 @@ def validate_snapshot(data):
         raise BridgeError('Invalid bridge capabilities')
     if any(not isinstance(key, str) for key in data['binary_fields']) or any(not isinstance(v, str) for v in data['commands'].values()):
         raise BridgeError('Invalid bridge capability types')
+    power = data.get('power_control', {})
+    if not isinstance(power, dict) or type(power.get('supported', False)) is not bool:
+        raise BridgeError('Invalid bridge power capabilities')
+    request = power.get('request')
+    if request is not None and (
+        not isinstance(request, dict) or type(request.get('on')) is not bool
+        or request.get('state') not in ('pending', 'confirmed', 'cancelled')
+        or type(request.get('attempts', 0)) is not int or request.get('attempts', 0) < 0
+    ):
+        raise BridgeError('Invalid bridge power status')
     return data
 
 class BridgeClient:
@@ -65,18 +75,3 @@ class BridgeClient:
         if not isinstance(result, dict) or result.get('id') != request_id or result.get('on') is not on or result.get('state') not in ('pending', 'confirmed'):
             raise BridgeError('Bridge returned an invalid power request')
         return result
-
-    async def command(self, alias):
-        request_id = str(uuid.uuid4())
-        receipt = await self.request('POST', '/api/v1/commands', {'command': alias, 'request_id': request_id})
-        if receipt.get('id') != request_id or receipt.get('state') not in ('queued', 'delivered'):
-            raise BridgeError('Bridge returned an invalid command receipt')
-        # Do not retry the POST: a timeout may mean the machine already received it.
-        for _ in range(8):
-            if receipt['state'] == 'delivered':
-                return receipt
-            await asyncio.sleep(2)
-            receipt = await self.request('GET', '/api/v1/commands/' + request_id)
-            if receipt.get('state') in ('expired', 'session_changed'):
-                raise BridgeError('Command expired before delivery; it will not be replayed')
-        raise BridgeError('Command delivery not confirmed; check machine before trying again')

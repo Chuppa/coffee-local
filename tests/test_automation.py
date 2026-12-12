@@ -201,6 +201,14 @@ class SecurityTests(unittest.TestCase):
         self.assertEqual(security.blocking(self.report('7.0')), 1)
         self.assertEqual(security.blocking(self.report('9.8')), 1)
 
+    def test_security_rules_from_codeql_extensions_are_enforced(self):
+        report = self.report('9.8')
+        run = report['runs'][0]
+        run['tool']['extensions'] = [run['tool']['driver']]
+        run['tool']['driver'] = {'rules': [{'id': 'fixture'}]}
+        run['results'] = [{'rule': {'id': 'fixture'}}]
+        self.assertEqual(security.blocking(report), 1)
+
     def test_malformed_analysis_cannot_pass_as_zero_findings(self):
         with self.assertRaisesRegex(ValueError, 'Missing CodeQL'):
             security.blocking({})

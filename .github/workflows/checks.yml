@@ -47,7 +47,7 @@ jobs:
           # Keep its README minimal and do not require catalog discovery metadata.
           ignore: description topics images
           comment: false
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3
         with:
           languages: python,actions
           build-mode: none
@@ -55,7 +55,7 @@ jobs:
         run: python3 coffee-tools/test-ha.py
       - name: Upcoming Home Assistant and Marketplace compatibility
         run: python3 coffee-tools/test-ha.py --channel dev
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3
         with:
           output: work/codeql
       - name: Block HIGH and CRITICAL source vulnerabilities

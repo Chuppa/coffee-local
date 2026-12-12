@@ -1,7 +1,5 @@
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from .api import BridgeError
 from .const import DOMAIN
 
 class CoffeeEntity(CoordinatorEntity):
@@ -20,13 +18,3 @@ class CoffeeEntity(CoordinatorEntity):
     @property
     def available(self):
         return super().available and self.coordinator.display_available
-
-    async def send(self, command):
-        if not self.coordinator.last_update_success or not self.coordinator.data['connection']['ready']:
-            raise HomeAssistantError('Machine is reconnecting; try again when connected')
-        try:
-            await self.coordinator.client.command(command)
-        except BridgeError as exc:
-            raise HomeAssistantError(str(exc)) from exc
-        finally:
-            await self.coordinator.async_request_refresh()

@@ -5,14 +5,52 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from homeassistant import bootstrap, loader
 from homeassistant.core import HomeAssistant
 from homeassistant.const import __version__
 from homeassistant.helpers import entity_registry as er
+from packaging.version import Version
 
 ROOT = Path('/repo')
+
+
+def check_json_provider():
+    """Test the active implementation, since Core also installs the old distribution."""
+    from importlib.util import find_spec
+    if find_spec('orjson') is None:
+        return
+    import orjson
+    # The December advisory covers upstream orjson through 3.13.0. Do not
+    # require the temporary shim once Core moves to a newer implementation.
+    if Version(orjson.__version__) <= Version('3.13.0'):
+        import meteorjson
+        assert orjson.loads is meteorjson.loads and orjson.dumps is meteorjson.dumps, (
+            'Home Assistant is using an unpatched orjson implementation'
+        )
+    print(f'HA {__version__}: JSON provider {orjson.__name__} {orjson.__version__}', flush=True)
+
+
+async def check_power_receipts():
+    from custom_components.coffee_local import api
+    client = api.BridgeClient(None, 'http://127.0.0.1', 'unused')
+    receipt = {'id': 'test-id', 'on': True, 'state': 'pending'}
+    with patch.object(api, 'uuid') as ids:
+        ids.uuid4.return_value = 'test-id'
+        for result in (None, [], receipt | {'id': 'wrong-id'}, receipt | {'on': False},
+                       receipt | {'state': 'cancelled'}):
+            client.request = AsyncMock(return_value=result)
+            try:
+                await client.power(True, 'SIMULATOR')
+            except api.BridgeError:
+                pass
+            else:
+                raise AssertionError('Accepted a mismatched power receipt')
+            client.request.assert_awaited_once_with('POST', '/api/v1/power',
+                {'on': True, 'request_id': 'test-id', 'device_id': 'SIMULATOR'})
+
 
 async def start_hass(directory):
     hass = HomeAssistant(directory)
@@ -27,6 +65,7 @@ async def start_hass(directory):
     return hass
 
 async def main():
+    check_json_provider()
     # Use Marketplace's actual post-install validator when present in core.
     # Stable HA before 2026.11 continues to be tested through the loader below.
     from importlib.util import find_spec
@@ -43,13 +82,16 @@ async def main():
         'api_version': 1, 'bridge_version': '2026.10.1',
         'device': {'id': 'SIMULATOR', 'model': 'ECAM612'},
         'connection': {'ready': False, 'registered': False, 'keys_ready': False,
-                       'monitor_age_seconds': None, 'last_error': None},
+                       'monitor_age_seconds': None, 'last_error': None,
+                       'secret_extra': 'DO-NOT-EXPORT',
+                       'diagnostics': {'registration_failures': 2, 'secret_extra': 'DO-NOT-EXPORT'}},
         'fields': {},
         'monitor': {'status': 7, 'alarms': [0, 0, 0, 0], 'secret_extra': 'DO-NOT-EXPORT'},
-        'commands': {'wakeup': 'Turn On', 'standby': 'Turn Off', 'espresso': 'Espresso', 'stop': 'Stop'},
+        'commands': {'wakeup': 'Turn On', 'standby': 'Turn Off'},
         'binary_fields': ['is_busy', 'is_idle', 'is_watertank_empty', 'is_watertank_open',
                           'is_waste_container_full', 'is_waste_container_missing', 'is_milk_fridge_warning'],
-        'last_command': None,
+        'last_command': {'id': 'example', 'command': 'standby', 'state': 'delivered',
+                         'secret_extra': 'DO-NOT-EXPORT'},
         'power_control': {'supported': True, 'request': None},
     }
     async def status(request):
@@ -94,6 +136,11 @@ async def main():
                 assert len(er.async_entries_for_config_entry(registry, entry.entry_id)) == 7
                 assert hass.states.get('switch.coffee_machine_power').state == 'unknown'
                 assert hass.states.get('binary_sensor.coffee_machine_connected').state == 'off'
+                attrs = hass.states.get('binary_sensor.coffee_machine_connected').attributes
+                assert attrs['diagnostics'] == {'registration_failures': 2}
+                assert attrs['last_command'] == {'id': 'example', 'command': 'standby', 'state': 'delivered'}
+                assert 'DO-NOT-EXPORT' not in str(attrs)
+                await check_power_receipts()
                 for removed in ('is_busy', 'is_idle', 'is_milk_fridge_warning'):
                     assert ids[removed] is None
                 assert entity_id('sensor', 'accessory_name') is None
@@ -156,14 +203,6 @@ async def main():
                 assert hass.states.get('switch.coffee_machine_power').attributes['retrying'] is True
                 await hass.services.async_call('switch', 'turn_off', {'entity_id': 'switch.coffee_machine_power'}, blocking=True)
                 assert len(requests) == 2 and requests[-1]['on'] is False
-                from custom_components.coffee_local.switch import CoffeePower
-                from homeassistant.exceptions import HomeAssistantError
-                try:
-                    await CoffeePower(entry.runtime_data, 'power', 'Power').send('wakeup')
-                except HomeAssistantError:
-                    pass
-                else:
-                    raise AssertionError('Command accepted during cached availability')
                 url = entry.runtime_data.client.url
                 entry.runtime_data.client.url = 'http://127.0.0.1:1'
                 clock[0] = 89
@@ -182,6 +221,7 @@ async def main():
                 payload['device']['id'] = 'DIFFERENT'
                 await entry.runtime_data.async_refresh()
                 assert hass.states.get('switch.coffee_machine_power').state == 'unavailable'
+                assert len(requests) == 2, 'A power command was replayed by the integration'
                 payload['device']['id'] = 'SIMULATOR'
                 await entry.runtime_data.async_refresh()
                 from custom_components.coffee_local.diagnostics import async_get_config_entry_diagnostics
@@ -189,6 +229,7 @@ async def main():
                 assert diagnostics['fields']['status_code'] == 0
                 assert diagnostics['monitor']['alarms'] == [0, 0, 0, 0]
                 assert diagnostics['alarm_readings_trusted'] is False
+                assert diagnostics['connection']['diagnostics'] == {'registration_failures': 2}
                 for secret in ('x' * 32, 'DO-NOT-EXPORT', 'SIMULATOR'):
                     assert secret not in json.dumps(diagnostics)
                 # A fresh awake report replaces cached values.
